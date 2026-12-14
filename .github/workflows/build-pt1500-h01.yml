@@ -1,0 +1,189 @@
+name: Build PT1500-H01 (ImmortalWrt + All Kmods)
+
+on:
+  workflow_dispatch:
+    inputs:
+      tag:
+        description: Release tag name
+        required: true
+        default: pt1500-h01-allkmods
+        type: string
+
+permissions:
+  contents: write
+
+jobs:
+  build:
+    name: Build Youhua PT1500-H01 with All Kmods
+    runs-on: ubuntu-24.04
+    timeout-minutes: 360
+
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: Free disk space
+        run: |
+          sudo rm -rf /usr/share/dotnet /usr/local/lib/android /opt/ghc /opt/hostedtoolcache/CodeQL
+          sudo apt-get clean
+          df -h
+
+      - name: Install build dependencies (including Clang/LLD/LLVM for PE & Rust for OMCI)
+        env:
+          DEBIAN_FRONTEND: noninteractive
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y --no-install-recommends \
+            ack antlr3 asciidoc autoconf automake autopoint binutils bison build-essential \
+            bzip2 ccache clang cmake cpio curl device-tree-compiler flex gawk \
+            gettext git g++-multilib gcc-multilib gnutls-dev gperf help2man intltool \
+            libelf-dev libglib2.0-dev libgmp3-dev libltdl-dev libmpc-dev \
+            libmpfr-dev libncurses-dev libpython3-dev libreadline-dev libssl-dev \
+            libtool libyaml-dev lld llvm musl-tools ninja-build p7zip-full patch pkgconf \
+            python3 python3-docutils python3-pip python3-ply python3-pyelftools \
+            python3-setuptools qemu-utils re2c rsync scons squashfs-tools subversion \
+            swig texinfo uglifyjs unzip vim wget xmlto xxd zlib1g-dev zstd
+
+          # Ensure Rust + aarch64-unknown-linux-musl target for rtl9617c-pon-control (pon-omcid)
+          if ! command -v rustup >/dev/null 2>&1; then
+            curl --proto '=https' --tlsv1.2 -sSf https://sh.rustup.rs | sh -s -- -y --default-toolchain stable
+            echo "$HOME/.cargo/bin" >> "$GITHUB_PATH"
+            export PATH="$HOME/.cargo/bin:$PATH"
+          fi
+          rustup default stable
+          rustup target add aarch64-unknown-linux-musl
+          rustc --version
+          cargo --version
+          clang --version
+
+      - name: Cache dl directory
+        uses: actions/cache@v4
+        with:
+          path: dl
+          key: rtl9617c-immortalwrt-dl-${{ hashFiles('feeds.conf.default') }}
+          restore-keys: |
+            rtl9617c-immortalwrt-dl-
+
+      - name: Update and install feeds
+        run: |
+          ./scripts/feeds update -a
+          ./scripts/feeds install -a
+          ./scripts/feeds install -a -f -p rtl9617c
+          ./scripts/feeds install -a -f -p rtl9617c_toys
+
+          # Prevent CI failure if OpenWrt host rust package is ever triggered
+          if [ -f feeds/packages/lang/rust/Makefile ]; then
+            sed -i 's/--set=llvm.download-ci-llvm=true/--set=llvm.download-ci-llvm=false/g' feeds/packages/lang/rust/Makefile
+          fi
+
+      - name: Generate .config (PT1500-H01 + Chinese LuCI + PassWall/sing-box + AdGuardHome + All Kmods)
+        run: |
+          rm -f .config
+          cat > .config << 'EOF'
+          # Target: Youhua PT1500-H01 2.5G (Realtek RTL9617C)
+          CONFIG_TARGET_rtl9617c=y
+          CONFIG_TARGET_rtl9617c_generic=y
+          CONFIG_TARGET_rtl9617c_generic_DEVICE_youhua_pt1500_h01_2p5g=y
+
+          # Build ALL kernel modules for online apk repository
+          CONFIG_ALL_KMODS=y
+          CONFIG_ALL_NONSHARED=y
+
+          # Base LuCI + Official Chinese Localization (auto-enables zh-cn for all LuCI apps)
+          CONFIG_PACKAGE_luci=y
+          CONFIG_PACKAGE_luci-ssl-openssl=y
+          CONFIG_PACKAGE_luci-compat=y
+          CONFIG_PACKAGE_default-settings-chn=y
+          CONFIG_LUCI_LANG_zh_Hans=y
+          CONFIG_PACKAGE_luci-app-package-manager=y
+          CONFIG_PACKAGE_luci-i18n-package-manager-zh-cn=y
+          CONFIG_PACKAGE_luci-app-ttyd=y
+          CONFIG_PACKAGE_luci-i18n-ttyd-zh-cn=y
+
+          # RTL9617C Native PON, Dual-Core PE Offload, Hardware QoS/Flow Offload & Temp Widget
+          CONFIG_PACKAGE_rtl9617c-pon-control=y
+          CONFIG_PACKAGE_luci-app-rtl9617c-pon=y
+          CONFIG_PACKAGE_rtl9617c-pe-offload=y
+          CONFIG_PACKAGE_luci-app-rtl9617c-pe=y
+          CONFIG_PACKAGE_luci-app-rtl9617c-qos-v2=y
+          CONFIG_PACKAGE_luci-app-rtl9617c-status-temp=y
+
+          # PassWall (sing-box core + geodata + geoview + haproxy + nftables tproxy + zh-cn)
+          CONFIG_PACKAGE_luci-app-passwall=y
+          CONFIG_PACKAGE_luci-i18n-passwall-zh-cn=y
+          CONFIG_PACKAGE_luci-app-passwall_INCLUDE_SingBox=y
+          CONFIG_PACKAGE_luci-app-passwall_INCLUDE_Xray=y
+          CONFIG_PACKAGE_luci-app-passwall_INCLUDE_Haproxy=y
+          CONFIG_PACKAGE_luci-app-passwall_INCLUDE_SmartDNS=y
+          CONFIG_PACKAGE_luci-app-passwall_INCLUDE_V2ray_Geodata=y
+          CONFIG_PACKAGE_luci-app-passwall_INCLUDE_V2ray_Geoview=y
+          # sing-box already covers Shadowsocks/SS-2022 natively; skip redundant host rustc build
+          # CONFIG_PACKAGE_luci-app-passwall_INCLUDE_Shadowsocks_Rust_Client is not set
+          # CONFIG_PACKAGE_luci-app-passwall_INCLUDE_Shadowsocks_Rust_Server is not set
+          # CONFIG_PACKAGE_luci-app-passwall_INCLUDE_Simple_Obfs is not set
+          # CONFIG_PACKAGE_luci-app-passwall_INCLUDE_V2ray_Plugin is not set
+
+          # AdGuard Home (both LuCI UI + zh-cn + core binary & web frontend built-in)
+          CONFIG_PACKAGE_luci-app-adguardhome=y
+          CONFIG_PACKAGE_luci-i18n-adguardhome-zh-cn=y
+          CONFIG_PACKAGE_adguardhome=y
+          EOF
+
+          sed -i '/^# CONFIG_PACKAGE_kmod-/d' .config
+          make defconfig
+
+          echo "=== Verified Key Config Options ==="
+          grep -E "CONFIG_TARGET_rtl9617c|CONFIG_ALL_KMODS|CONFIG_ALL_NONSHARED|CONFIG_PACKAGE_default-settings-chn|CONFIG_PACKAGE_luci-app-rtl9617c|CONFIG_PACKAGE_luci-app-passwall|CONFIG_PACKAGE_sing-box|CONFIG_PACKAGE_adguardhome|CONFIG_PACKAGE_luci-app-adguardhome" .config || true
+          echo "Total '=m' packages/kmods enabled: $(grep -c '=m$' .config)"
+
+      - name: Download sources
+        run: make download -j"$(nproc)"
+
+      - name: Compile firmware and all kmods
+        run: |
+          make -j"$(nproc)" IGNORE_ERRORS="n m" || make -j1 V=s IGNORE_ERRORS="n m"
+
+      - name: Prepare release artifacts
+        run: |
+          mkdir -p release
+          cp bin/targets/rtl9617c/generic/*youhua_pt1500_h01_2p5g* release/
+          if [ -f public-key.pem ]; then
+            cp public-key.pem release/apk-public-key.pem
+          fi
+          tar --zstd -cf release/pt1500-h01-all-kmods.tar.zst -C bin/targets/rtl9617c/generic packages
+          ls -lh release/
+
+      - name: Publish online apk repository to kmods branch
+        run: |
+          mkdir -p kmods-repo
+          cp -r bin/targets/rtl9617c/generic/packages/* kmods-repo/
+          if [ -d bin/packages/aarch64_cortex-a53/rtl9617c ]; then
+            mkdir -p kmods-repo/rtl9617c
+            cp -r bin/packages/aarch64_cortex-a53/rtl9617c/* kmods-repo/rtl9617c/
+          fi
+          if [ -d bin/packages/aarch64_cortex-a53/rtl9617c_toys ]; then
+            mkdir -p kmods-repo/rtl9617c_toys
+            cp -r bin/packages/aarch64_cortex-a53/rtl9617c_toys/* kmods-repo/rtl9617c_toys/
+          fi
+          if [ -f public-key.pem ]; then
+            cp public-key.pem kmods-repo/
+          fi
+          cd kmods-repo
+          git init -b kmods
+          git config user.name "github-actions[bot]"
+          git config user.email "github-actions[bot]@users.noreply.github.com"
+          git add .
+          git commit -m "Update PT1500-H01 ImmortalWrt kmods (${{ inputs.tag }})"
+          git remote add origin "https://x-access-token:${{ github.token }}@github.com/${{ github.repository }}.git"
+          git push -f origin kmods
+
+      - name: Create GitHub Release
+        env:
+          GH_TOKEN: ${{ github.token }}
+          TAG: ${{ inputs.tag }}
+        run: |
+          gh release delete "$TAG" --yes --cleanup-tag || true
+          gh release create "$TAG" release/* \
+            --repo "$GITHUB_REPOSITORY" \
+            --target "$GITHUB_SHA" \
+            --title "ImmortalWrt PT1500-H01 ($TAG)" \
+            --notes "Youhua PT1500-H01 ImmortalWrt (Linux 6.18) with PassWall (sing-box), AdGuard Home, Chinese LuCI, RTL9617C PON/PE/QoS panels, and ALL_KMODS online apk repository (branch: kmods)."
