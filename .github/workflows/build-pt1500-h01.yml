@@ -1,4 +1,4 @@
-name: Build PT1500-H01 (Dual: Clean + OpenClash + Shared Kmods)
+name: Build PT1500-H01 (Dual Clean + OpenClash + Shared Kmods)
 
 on:
   workflow_dispatch:
@@ -77,7 +77,7 @@ jobs:
           mv /tmp/openclash/luci-app-openclash package/luci-app-openclash
           rm -rf /tmp/openclash
 
-      - name: Generate .config (Clean Firmware + All Kmods + OpenClash as =m + ImageBuilder)
+      - name: Generate .config (Pass 1 - Clean Firmware + All Kmods + OpenClash as modules)
         run: |
           rm -f .config
           cat > .config << 'EOF'
@@ -86,12 +86,10 @@ jobs:
           CONFIG_TARGET_rtl9617c_generic=y
           CONFIG_TARGET_rtl9617c_generic_DEVICE_youhua_pt1500_h01_2p5g=y
 
-          # Compile all kmods as modules (=m) and build ImageBuilder for second firmware
+          # Compile all kmods as modules (=m) for shared online apk repository
           CONFIG_ALL_KMODS=y
-          CONFIG_IB=y
-          CONFIG_IB_STANDALONE=y
 
-          # Base LuCI + Chinese + Package Manager (built into Clean firmware)
+          # Base LuCI + Chinese + Package Manager
           CONFIG_PACKAGE_luci=y
           CONFIG_PACKAGE_luci-ssl-openssl=y
           CONFIG_PACKAGE_luci-compat=y
@@ -100,7 +98,7 @@ jobs:
           CONFIG_PACKAGE_luci-app-package-manager=y
           CONFIG_PACKAGE_luci-i18n-package-manager-zh-cn=y
 
-          # RTL9617C Native PON / PE / QoS v2 / Temp Panels (built into Clean firmware)
+          # RTL9617C Native PON / PE / QoS v2 / Temp Panels
           CONFIG_PACKAGE_rtl9617c-pon-control=y
           CONFIG_PACKAGE_luci-app-rtl9617c-pon=y
           CONFIG_PACKAGE_rtl9617c-pe-offload=y
@@ -122,7 +120,7 @@ jobs:
           CONFIG_PACKAGE_luci-i18n-ttyd-zh-cn=y
           CONFIG_PACKAGE_openssh-sftp-server=y
 
-          # OpenClash & dependencies compiled as modules (=m) so Clean firmware stays pure
+          # Pre-build OpenClash & dependencies as modules (=m) for Pass 2
           CONFIG_PACKAGE_luci-app-openclash=m
           CONFIG_PACKAGE_bash=m
           CONFIG_PACKAGE_curl=m
@@ -140,49 +138,20 @@ jobs:
       - name: Download sources
         run: make download -j"$(nproc)"
 
-      - name: Compile firmware, all kmods, OpenClash packages and ImageBuilder
+      - name: Compile Pass 1 (Clean Firmware + All Kmods + OpenClash packages)
         run: |
           make -j"$(nproc)" IGNORE_ERRORS=m || make -j1 V=s IGNORE_ERRORS=m
 
-      - name: Collect Clean firmware and repack OpenClash firmware via ImageBuilder
+      - name: Save Clean firmware and shared kmods snapshot
         run: |
-          mkdir -p release
+          mkdir -p release kmods-repo
 
-          # 1. Save Clean firmware & recovery image
           CLEAN_SYS=$(ls bin/targets/rtl9617c/generic/*youhua_pt1500_h01_2p5g-squashfs-sysupgrade.itb | head -n1)
           cp "$CLEAN_SYS" release/pt1500-h01-clean-squashfs-sysupgrade.itb
           for f in bin/targets/rtl9617c/generic/*youhua_pt1500_h01_2p5g-initramfs-recovery.itb; do
             [ -f "$f" ] && cp "$f" release/
           done
 
-          # 2. Extract ImageBuilder and pack OpenClash firmware (same exact kernel & kmods!)
-          IB_ARCHIVE=$(ls bin/targets/rtl9617c/generic/*imagebuilder*.tar.* | head -n1)
-          echo "Using ImageBuilder: $IB_ARCHIVE"
-          rm -rf /tmp/ib
-          mkdir -p /tmp/ib
-          tar -xf "$IB_ARCHIVE" -C /tmp/ib --strip-components=1
-
-          # Copy locally built feed packages into ImageBuilder repositories if not already standalone
-          mkdir -p /tmp/ib/packages
-          for d in bin/packages/aarch64_cortex-a53/*; do
-            [ -d "$d" ] && cp -rn "$d" /tmp/ib/packages/ || true
-          done
-
-          make -C /tmp/ib image \
-            PROFILE="youhua_pt1500_h01_2p5g" \
-            PACKAGES="luci luci-ssl-openssl luci-compat default-settings-chn luci-app-package-manager luci-i18n-package-manager-zh-cn rtl9617c-pon-control luci-app-rtl9617c-pon rtl9617c-pe-offload luci-app-rtl9617c-pe luci-app-rtl9617c-qos-v2 luci-app-rtl9617c-status-temp luci-theme-argon luci-app-argon-config luci-i18n-argon-config-zh-cn luci-app-filemanager luci-i18n-filemanager-zh-cn luci-app-ttyd luci-i18n-ttyd-zh-cn openssh-sftp-server -dnsmasq dnsmasq-full luci-app-openclash bash curl ca-bundle ip-full ruby ruby-yaml unzip kmod-tun kmod-inet-diag kmod-nft-tproxy"
-
-          OC_SYS=$(ls /tmp/ib/bin/targets/rtl9617c/generic/*youhua_pt1500_h01_2p5g-squashfs-sysupgrade.itb | head -n1)
-          cp "$OC_SYS" release/pt1500-h01-openclash-squashfs-sysupgrade.itb
-
-          if [ -f public-key.pem ]; then
-            cp public-key.pem release/apk-public-key.pem
-          fi
-          ls -lh release/
-
-      - name: Publish shared online apk repository to kmods branch
-        run: |
-          mkdir -p kmods-repo
           cp -r bin/targets/rtl9617c/generic/packages/* kmods-repo/
           if [ -d bin/packages/aarch64_cortex-a53/rtl9617c ]; then
             mkdir -p kmods-repo/rtl9617c
@@ -194,7 +163,37 @@ jobs:
           fi
           if [ -f public-key.pem ]; then
             cp public-key.pem kmods-repo/
+            cp public-key.pem release/apk-public-key.pem
           fi
+
+      - name: Compile Pass 2 (Pack OpenClash Firmware with identical kernel & kmods)
+        run: |
+          sed -i 's/^CONFIG_PACKAGE_dnsmasq=y/# CONFIG_PACKAGE_dnsmasq is not set/' .config
+          cat >> .config << 'EOF'
+          CONFIG_PACKAGE_dnsmasq-full=y
+          CONFIG_PACKAGE_dnsmasq_full_nftset=y
+          CONFIG_PACKAGE_luci-app-openclash=y
+          CONFIG_PACKAGE_bash=y
+          CONFIG_PACKAGE_curl=y
+          CONFIG_PACKAGE_ca-bundle=y
+          CONFIG_PACKAGE_ip-full=y
+          CONFIG_PACKAGE_ruby=y
+          CONFIG_PACKAGE_ruby-yaml=y
+          CONFIG_PACKAGE_unzip=y
+          CONFIG_PACKAGE_kmod-tun=y
+          CONFIG_PACKAGE_kmod-inet-diag=y
+          CONFIG_PACKAGE_kmod-nft-tproxy=y
+          EOF
+
+          make defconfig
+          make -j"$(nproc)" IGNORE_ERRORS=m || make -j1 V=s IGNORE_ERRORS=m
+
+          OC_SYS=$(ls bin/targets/rtl9617c/generic/*youhua_pt1500_h01_2p5g-squashfs-sysupgrade.itb | head -n1)
+          cp "$OC_SYS" release/pt1500-h01-openclash-squashfs-sysupgrade.itb
+          ls -lh release/
+
+      - name: Publish shared online apk repository to kmods branch
+        run: |
           cd kmods-repo
           git init -b kmods
           git config user.name "github-actions[bot]"
@@ -214,4 +213,4 @@ jobs:
             --repo "$GITHUB_REPOSITORY" \
             --target "$GITHUB_SHA" \
             --title "ImmortalWrt PT1500-H01 ($TAG)" \
-            --notes "Dual firmware sharing identical kernel & kmods branch: (1) pt1500-h01-clean-squashfs-sysupgrade.itb (2) pt1500-h01-openclash-squashfs-sysupgrade.itb."
+            --notes "Dual firmware sharing identical kernel and kmods branch: (1) pt1500-h01-clean-squashfs-sysupgrade.itb (2) pt1500-h01-openclash-squashfs-sysupgrade.itb."
