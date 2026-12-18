@@ -1,0 +1,8 @@
+{
+  "version": 2,
+  "architecture": "aarch64_cortex-a53",
+  "packages": {
+    "luci-app-rtl9617c-status-temp": "1.0.0-r1",
+    "luci-i18n-rtl9617c-status-temp-zh-cn": "26.351.61300~29ee3e1"
+  }
+}

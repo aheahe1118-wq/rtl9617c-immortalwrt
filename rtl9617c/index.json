@@ -1,0 +1,14 @@
+{
+  "version": 2,
+  "architecture": "aarch64_cortex-a53",
+  "packages": {
+    "luci-app-rtl9617c-pe": "2.1.0-r3",
+    "luci-app-rtl9617c-pon": "0.11.0-r36",
+    "luci-app-rtl9617c-qos-v2": "2.0.0-r23",
+    "luci-i18n-rtl9617c-pe-zh-cn": "26.342.34857~2f0cd69",
+    "luci-i18n-rtl9617c-pon-zh-cn": "26.351.40843~c4856c0",
+    "luci-i18n-rtl9617c-qos-v2-zh-cn": "2.0.0-r23",
+    "rtl9617c-pe-offload": "3.2.0-r1",
+    "rtl9617c-pon-control": "0.11.0-r14"
+  }
+}
