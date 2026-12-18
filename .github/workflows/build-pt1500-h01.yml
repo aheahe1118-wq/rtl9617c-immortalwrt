@@ -203,6 +203,13 @@ jobs:
           git remote add origin "https://x-access-token:${{ github.token }}@github.com/${{ github.repository }}.git"
           git push -f origin kmods
 
+      - name: Upload firmware artifacts (backup)
+        uses: actions/upload-artifact@v4
+        with:
+          name: pt1500-h01-dual-firmware
+          path: release/*
+          retention-days: 14
+
       - name: Create GitHub Release
         env:
           GH_TOKEN: ${{ github.token }}
